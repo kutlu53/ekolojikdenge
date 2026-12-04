@@ -269,6 +269,12 @@
             box-shadow: 0 2px 0 var(--green-dark);
         }
 
+        .submit-btn:disabled {
+            opacity: 0.6;
+            cursor: default;
+            transform: none;
+        }
+
         .back-btn {
             margin: 20px 6px 0;
             border-radius: 999px;
@@ -565,46 +571,60 @@
         </form>
     </div>
     
+    <script src="js/survey-sync.js"></script>
     <script>
+        const MSG_SENT = '✅ Anketiniz başarıyla gönderildi! Teşekkür ederiz.';
+        const MSG_WAITING = '✅ Yanıtınız bu cihaza kaydedildi. İnternet gelince kendiliğinden gönderilecek. Teşekkür ederiz.';
+
         document.getElementById('surveyForm').addEventListener('submit', function(e) {
             e.preventDefault();
-            
+
+            const form = this;
+            const submitBtn = form.querySelector('.submit-btn');
+            const message = document.getElementById('successMessage');
+            // Düğmeye üst üste basılırsa aynı yanıt iki kez kaydedilmesin
+            if (submitBtn.disabled) return;
+
             // Form verilerini topla
-            const formData = new FormData(this);
-            const surveyData = {
-                timestamp: new Date().toISOString(),
-                answers: {}
-            };
-            
-            // Tüm soruları topla
+            const formData = new FormData(form);
+            const answers = {};
             for (let i = 1; i <= 12; i++) {
                 const selected = formData.get('q' + i);
                 if (selected) {
-                    surveyData.answers['q' + i] = selected;
+                    answers['q' + i] = selected;
                 }
             }
-            
             // Açık uçlu soru
-            surveyData.answers['q13'] = formData.get('q13') || '';
-            
-            // localStorage'a kaydet
+            answers['q13'] = formData.get('q13') || '';
+
+            // Önce bu cihaza kaydet
+            let record;
             try {
-                const existingSurveys = JSON.parse(localStorage.getItem('surveyResponses') || '[]');
-                existingSurveys.push(surveyData);
-                localStorage.setItem('surveyResponses', JSON.stringify(existingSurveys));
-                
-                // Başarı mesajını göster
-                document.getElementById('successMessage').classList.add('show');
-                
-                // Formu temizle (opsiyonel)
-                setTimeout(() => {
-                    this.reset();
-                    document.getElementById('successMessage').classList.remove('show');
-                }, 3000);
+                record = window.SurveySync.add(answers);
             } catch (error) {
                 console.error('Anket kaydedilemedi:', error);
                 alert('Anket kaydedilirken bir hata oluştu. Lütfen tekrar deneyin.');
+                return;
             }
+
+            submitBtn.disabled = true;
+            message.textContent = MSG_SENT;
+            message.classList.add('show');
+
+            // Sonra merkezi e-tabloya gönder; gönderilemezse yanıt sırada bekler
+            const sending = window.SurveySync.flush().then(() => {
+                if (window.SurveySync.isConfigured() && !window.SurveySync.isSent(record.id)) {
+                    message.textContent = MSG_WAITING;
+                }
+            });
+            const pause = new Promise(resolve => setTimeout(resolve, 3000));
+
+            // Mesaj en az 3 saniye görünsün, sonra form bir sonraki öğrenci için temizlensin
+            Promise.all([sending, pause]).then(() => {
+                form.reset();
+                message.classList.remove('show');
+                submitBtn.disabled = false;
+            });
         });
 
         // Bu tarayıcıda kayıtlı tüm anket yanıtlarını CSV olarak indir
@@ -632,6 +652,7 @@
 
             const header = ['Sıra', 'Tarih'];
             for (let i = 1; i <= 13; i++) header.push('Soru ' + i);
+            header.push('E-tabloya Gönderildi');
 
             const rows = [header.map(cell).join(';')];
             surveys.forEach((survey, index) => {
@@ -641,6 +662,8 @@
                     row.push(labels[answers['q' + i]] || answers['q' + i] || '');
                 }
                 row.push(answers['q13'] || '');
+                // Eski kayıtlarda bu bilgi yoktur
+                row.push(survey.sent === true ? 'Evet' : (survey.sent === false ? 'Hayır' : ''));
                 rows.push(row.map(cell).join(';'));
             });
 
